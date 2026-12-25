@@ -1,2 +1,6 @@
 .claude/*.local.md
 .worktrees/
+.toolchain/
+tools/live-view-test/build/
+*.apk
+*.idsig
