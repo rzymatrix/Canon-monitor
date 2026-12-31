@@ -1,5 +1,6 @@
 package com.canonmonitor.livetest;
 
+import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -29,11 +30,14 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.os.Process;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.RoundedCorner;
 import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -67,7 +71,8 @@ public final class MainActivity extends Activity {
     private TextView log, timer, numbers, hint, cardTitle, cardBody, cardWarning;
     private Button connect, disconnect;
     private RecordButton record;
-    private View border, card, debugText, developerSettings, settingsLayer;
+    private TallyBorder border;
+    private View card, debugText, developerSettings, settingsLayer;
 
     private LiveTest test;          // the current run, or null; only touched on the main thread
     private LiveTest lastTest;      // kept so the report still works after disconnecting
@@ -84,6 +89,9 @@ public final class MainActivity extends Activity {
     static volatile String backgroundProblem;
 
     private static final int AMBER = 0xFFFFC04D, RED = 0xFFFF3B30, SOFT_WHITE = 0xB3FFFFFF;
+    private static final int BORDER = 3, PICTURE_GAP = 2, RECORD_SIZE = 72;     // in dp
+    private int pictureWidth = 16, pictureHeight = 9;     // the camera's picture, or its usual shape until one arrives
+    private int holeLeft, holeRight;     // how far the phone's own camera hole reaches in from each side
     private static final int PANEL = 0xF2161618, ROW = 0x14FFFFFF;
     private static final String SHOW_DEBUG = "show_debug_text", SURVIVE_PULL = "keep_recording_if_unplugged";
     private static final long PICTURE_LATE_NANOS = 2_000_000_000L;
@@ -167,6 +175,7 @@ public final class MainActivity extends Activity {
         settings = getSharedPreferences("settings", MODE_PRIVATE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         useFastestDisplayMode();
+        useWholeScreen();
         buildScreen();
         IntentFilter filter = new IntentFilter(USB_PERMISSION);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(permissionReceiver, filter, RECEIVER_NOT_EXPORTED);
@@ -218,6 +227,10 @@ public final class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         root.setOnTouchListener((v, event) -> { if (swipe(event) < 0) showSettings(true); return true; });
+        root.setOnApplyWindowInsetsListener((v, insets) -> { readScreenShape(insets); return insets; });
+        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) v.post(this::arrange);
+        });
 
         picture = new SurfaceView(this);
         picture.getHolder().setFormat(PixelFormat.RGBX_8888);
@@ -226,16 +239,12 @@ public final class MainActivity extends Activity {
         card = buildCard();
         root.addView(card, new FrameLayout.LayoutParams(MATCH, MATCH));
 
-        border = new View(this);
-        GradientDrawable line = new GradientDrawable();
-        line.setStroke(dp(3), RED);
-        border.setBackground(line);
+        border = new TallyBorder(this, dp(BORDER), RED);
         border.setVisibility(View.GONE);
         root.addView(border, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         debugText = buildDebugText();
-        FrameLayout.LayoutParams left = new FrameLayout.LayoutParams(dp(430), WRAP, Gravity.START | Gravity.BOTTOM);
-        left.leftMargin = dp(24);
+        FrameLayout.LayoutParams left = new FrameLayout.LayoutParams(dp(430), WRAP, Gravity.LEFT | Gravity.BOTTOM);
         left.bottomMargin = dp(16);
         root.addView(debugText, left);
 
@@ -280,9 +289,7 @@ public final class MainActivity extends Activity {
         root.addView(settingsLayer, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         // On top of the settings, so recording can be started and stopped while they are open.
-        FrameLayout.LayoutParams right = new FrameLayout.LayoutParams(dp(72), dp(72), Gravity.END | Gravity.CENTER_VERTICAL);
-        right.rightMargin = dp(24);
-        root.addView(record, right);
+        root.addView(record, new FrameLayout.LayoutParams(dp(RECORD_SIZE), dp(RECORD_SIZE)));     // placed by arrange()
 
         setContentView(root);
     }
@@ -709,13 +716,69 @@ public final class MainActivity extends Activity {
         return bitmaps[turn];
     }
 
-    /** Makes the buffer exactly the camera's size, and the view the same shape so nothing is stretched. */
+    /** Makes the buffer exactly the camera's size; arrange() gives the view the same shape so nothing is stretched. */
     private void fitPicture(int width, int height) {
-        View parent = (View) picture.getParent();
-        float scale = Math.min((float) parent.getWidth() / width, (float) parent.getHeight() / height);
+        pictureWidth = width;
+        pictureHeight = height;
         picture.getHolder().setFixedSize(width, height);
-        picture.setLayoutParams(new FrameLayout.LayoutParams(
-                Math.round(width * scale), Math.round(height * scale), Gravity.CENTER));
+        arrange();
+    }
+
+    /** Fits the whole picture inside the red line, and puts the record button beside it when there is room. */
+    private void arrange() {
+        View screen = (View) picture.getParent();
+        int edge = dp(BORDER + PICTURE_GAP);
+        if (screen.getWidth() <= 2 * edge || screen.getHeight() <= 2 * edge) return;     // not laid out yet
+        float scale = Math.min((float) (screen.getWidth() - 2 * edge) / pictureWidth,
+                (float) (screen.getHeight() - 2 * edge) / pictureHeight);
+        int width = Math.round(pictureWidth * scale);
+        picture.setLayoutParams(new FrameLayout.LayoutParams(width, Math.round(pictureHeight * scale), Gravity.CENTER));
+
+        // On the side away from the phone's own camera, which would otherwise sit in the middle of the button.
+        boolean onLeft = holeRight > holeLeft;
+        int beside = (screen.getWidth() - width) / 2, size = dp(RECORD_SIZE);
+        FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(size, size,
+                (onLeft ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL);
+        int margin = beside >= size + 2 * edge ? (beside - size) / 2 : dp(20);
+        if (onLeft) place.leftMargin = margin;
+        else place.rightMargin = margin;
+        record.setLayoutParams(place);
+
+        FrameLayout.LayoutParams words = (FrameLayout.LayoutParams) debugText.getLayoutParams();
+        words.leftMargin = dp(24) + holeLeft;
+        debugText.setLayoutParams(words);
+    }
+
+    /** Without this, Android keeps the strip next to the phone's own camera black and moves everything off centre. */
+    private void useWholeScreen() {
+        if (Build.VERSION.SDK_INT < 28) return;
+        WindowManager.LayoutParams params = getWindow().getAttributes();
+        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        getWindow().setAttributes(params);
+    }
+
+    private void readScreenShape(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= 28) {
+            DisplayCutout hole = insets.getDisplayCutout();
+            holeLeft = hole == null ? 0 : hole.getSafeInsetLeft();
+            holeRight = hole == null ? 0 : hole.getSafeInsetRight();
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            border.setCorners(corner(insets, RoundedCorner.POSITION_TOP_LEFT), corner(insets, RoundedCorner.POSITION_TOP_RIGHT),
+                    corner(insets, RoundedCorner.POSITION_BOTTOM_RIGHT), corner(insets, RoundedCorner.POSITION_BOTTOM_LEFT));
+        } else {
+            // Older Android has no official way to ask; most phones with rounded screens set this value.
+            int id = getResources().getIdentifier("rounded_corner_radius", "dimen", "android");
+            float corner = id == 0 ? 0 : getResources().getDimension(id);
+            border.setCorners(corner, corner, corner, corner);
+        }
+        picture.post(this::arrange);
+    }
+
+    @TargetApi(31)
+    private static float corner(WindowInsets insets, int position) {
+        RoundedCorner corner = insets.getRoundedCorner(position);
+        return corner == null ? 0 : corner.getRadius();
     }
 
     private void recordingReported(boolean on) {
@@ -750,7 +813,7 @@ public final class MainActivity extends Activity {
     }
 
     private void copyReport() {
-        String report = "Canon Monitor 0.11\nPhone: " + Build.MANUFACTURER + " " + Build.MODEL
+        String report = "Canon Monitor 0.12\nPhone: " + Build.MANUFACTURER + " " + Build.MODEL
                 + ", Android " + Build.VERSION.RELEASE
                 + String.format(Locale.US, "\nScreen: %.0f Hz now, %.0f Hz fastest. Processor boost: %s. USB reads: %s",
                         getWindowManager().getDefaultDisplay().getRefreshRate(), fastestRefresh, boosted ? "on" : "off", readSize)
