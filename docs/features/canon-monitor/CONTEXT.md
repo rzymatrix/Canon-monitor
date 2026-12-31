@@ -22,7 +22,7 @@ updated_at: "2026-12-25"
 - Main screen — the live picture plus only the tools the filmmaker turned on. NOT the settings panel.
 - Phone record button — the optional on-screen control that starts and stops recording. NOT the camera's own button, which always works.
 - Settings panel — the panel opened by swiping up, covering the lower part of the picture. NOT a separate full-screen page.
-- Take — one continuous recording on the camera's card. NOT a link session; a take can outlive the link.
+- Take — one continuous recording on the camera's card. NOT a link session; a take can outlive the link, but on the R6 it does not survive a new connection.
 - Tally border — the thin red border showing that the camera has confirmed it is recording. NOT shown just because the phone asked it to record.
 - Tool — one optional monitoring aid, such as zebras or the grid. NOT the tally border or timer, which are always active during a take.
 - Unknown label — a small text shown while the link works but the camera has not reported whether it is recording. NOT the amber warning, which means the link is lost.
@@ -32,6 +32,7 @@ updated_at: "2026-12-25"
 
 - The tally border must never be shown unless the camera has confirmed that it is recording.
 - The app must never ask the camera to stop because the link was lost or the filmmaker left the app.
+- After losing the link during a take, the app must never reconnect until the filmmaker chooses to, because connecting ends a running take on the R6.
 - Tools and LUTs can never change the footage on the camera's card.
 - While false colour is on, the LUT, zebras and focus peaking must always be paused.
 - Zebras, focus peaking, false colour and the histogram must always measure the live picture before the LUT.

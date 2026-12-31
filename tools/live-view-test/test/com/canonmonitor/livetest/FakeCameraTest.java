@@ -16,9 +16,10 @@ public final class FakeCameraTest {
         final ArrayDeque<byte[]> replies = new ArrayDeque<>();
         final ArrayDeque<Integer> recordEvents = new ArrayDeque<>();
         int vendorId = 6, liveViewCode = Ptp.OK, notReady = 3, frames, propertyInFlight;
-        boolean silent, asleep, warn;
-        int keepOnCode = Ptp.OK, dieAfter = Integer.MAX_VALUE;
+        boolean silent, asleep, warn, reportAtOnce;
+        int recordCode = Ptp.OK, keepOnCode = Ptp.OK, dieAfter = Integer.MAX_VALUE;
         int recordValue;
+        final List<Integer> outputs = new ArrayList<>();
 
         @Override public void write(byte[] b) {
             int type = Ptp.u16(b, 4), code = Ptp.u16(b, 6), id = Ptp.u32(b, 8);
@@ -26,6 +27,8 @@ public final class FakeCameraTest {
             if (type == 2) {
                 int property = Ptp.u32(b, 16), value = Ptp.u32(b, 20);
                 if (property == 0xD1B0 && value == 2) asleep = false;
+                if (property == 0xD1B0) outputs.add(value);
+                if (property == 0xD1B8 && recordCode != Ptp.OK) { respond(recordCode, id); return; }
                 if (property == 0xD1B8) { recordValue = value; recordEvents.add(value); }
                 respond(property == 0xD1B0 && value == 2 ? liveViewCode : Ptp.OK, id);
                 return;
@@ -63,8 +66,11 @@ public final class FakeCameraTest {
         byte[] events() {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             if (warn) { ints(out, 8, 0xC18D); warn = false; }
-            Integer value = recordEvents.poll();
-            if (value != null) ints(out, 16, 0xC189, 0xD1B8, value);
+            Integer value;
+            do {
+                value = recordEvents.poll();
+                if (value != null) ints(out, 16, 0xC189, 0xD1B8, value);
+            } while (reportAtOnce && value != null);
             ints(out, 8, 0);
             return out.toByteArray();
         }
@@ -122,6 +128,7 @@ public final class FakeCameraTest {
         final LiveTest test;
         final List<String> log = new ArrayList<>();
         final List<Boolean> recording = new ArrayList<>();
+        final List<Boolean> refused = new ArrayList<>();
         int frames, badFrames;
         String failure;
 
@@ -137,6 +144,7 @@ public final class FakeCameraTest {
 
         @Override public void onLog(String line) { log.add(line); }
         @Override public void onRecording(boolean on) { recording.add(on); }
+        @Override public void onRecordingRefused(boolean start) { refused.add(start); }
         @Override public void onFrame(byte[] jpeg, long received) {
             frames++;
             if (jpeg.length != 39980 || jpeg[jpeg.length - 1] != 7) badFrames++;
@@ -170,11 +178,25 @@ public final class FakeCameraTest {
         check(good.logged("STARTED (from the camera)") && good.logged("STOPPED (from the camera)"), "camera start and stop labelled");
         check(good.test.recordingStats.summary().contains("fps"), "recording speed measured");
         check(good.camera.calls.get(good.camera.calls.size() - 1) == 0x1003, "session closed at the end");
+        check(good.camera.outputs.equals(Arrays.asList(2, 0)), "the picture goes back to the camera before closing");
+        check(!good.camera.calls.contains(0x9114), "remote control mode is never used");
         check(!good.log.toString().contains("SECRET") && !good.test.camera.contains("SECRET"), "serial number never appears");
 
         FakeCamera refusing = new FakeCamera();
         refusing.liveViewCode = 0x2005;
         check(new Run(refusing).go().failure.contains("0x2005"), "refused live view shows the camera's code");
+
+        FakeCamera noRecording = new FakeCamera();
+        noRecording.recordCode = 0x2019;
+        Run turnedDown = new Run(noRecording) {
+            @Override public void onFrame(byte[] jpeg, long received) {
+                if (++frames == 1) test.requestRecording(true);
+                if (frames == 10) test.stop();
+            }
+        }.go();
+        check(turnedDown.refused.equals(Arrays.asList(true)) && !turnedDown.recording.contains(true),
+                "a refused recording start is reported and never shown as recording");
+        check(good.refused.isEmpty(), "accepted starts and stops are not reported as refused");
 
         FakeCamera silent = new FakeCamera();
         silent.silent = true;
@@ -202,7 +224,7 @@ public final class FakeCameraTest {
             told.go();
             check(told.logged("first recording report says " + (value == 4 ? "RECORDING" : "NOT RECORDING")),
                     "a report on connecting is logged, value " + value);
-            check(told.recording.equals(value == 4 ? Arrays.asList(true) : Collections.emptyList()),
+            check(told.recording.equals(Arrays.asList(value == 4)),
                     "the border matches the first report, value " + value);
         }
 
@@ -214,6 +236,43 @@ public final class FakeCameraTest {
         };
         untold.go();
         check(untold.logged("no recording report 3 s after connecting"), "a camera that says nothing is noted");
+        check(untold.recording.equals(Arrays.asList(false)), "silence clears an old recording time");
+
+        FakeCamera both = new FakeCamera();
+        both.reportAtOnce = true;
+        both.recordEvents.addAll(Arrays.asList(4, 3, 3));
+        Run latest = new Run(both) {
+            @Override public void onFrame(byte[] jpeg, long received) { if (++frames == 5) test.stop(); }
+        };
+        latest.go();
+        check(latest.recording.equals(Arrays.asList(false)), "several values at once: only the last one counts");
+
+        FakeCamera busy = new FakeCamera();
+        busy.recordEvents.add(4);
+        Run joins = new Run(busy) {
+            @Override public void onFrame(byte[] jpeg, long received) { if (++frames == 5) test.stop(); }
+        };
+        joins.test.endWaitMs = 300;
+        joins.go();
+        check(joins.failure == null && joins.logged("STILL RECORDING") && busy.outputs.equals(Arrays.asList(2)),
+                "a recording that runs on is noted, then the picture is asked for the normal way");
+
+        FakeCamera saving = new FakeCamera();
+        saving.recordEvents.addAll(Arrays.asList(4, 3));
+        Run waits = new Run(saving) {
+            @Override public void onFrame(byte[] jpeg, long received) { if (++frames == 5) test.stop(); }
+            @Override public void onLog(String line) {
+                super.onLog(line);
+                if (line.contains("recording ended after")) check(saving.outputs.isEmpty()
+                        && !saving.calls.contains(0x9153), "no picture is asked for until the recording has ended");
+            }
+        };
+        waits.test.saveWaitMs = 300;
+        waits.go();
+        check(waits.failure == null && waits.frames == 5 && waits.recording.equals(Arrays.asList(true, false))
+                && waits.logged("recording ended after"), "the picture comes once the recording has been saved");
+        check(Collections.frequency(saving.calls, 0x911C) == 1 && !good.camera.calls.contains(0x911C),
+                "the buttons are unlocked once, and only after joining a recording");
 
         FakeCamera sleepy = new FakeCamera();
         Run woken = new Run(sleepy) {

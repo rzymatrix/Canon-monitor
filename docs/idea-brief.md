@@ -50,8 +50,14 @@ Constraints from the owner: Android, direct USB-C to USB-C cable, original R6, f
 | R6 USB live view is 1024 x 576 at 30 fps in movie mode on this phone | source-verified | Own test app reports, 2026-12-25, R6 firmware 3-1.9.0. Dragonframe lists 960 x 640 without naming a mode: https://www.dragonframe.com/camera-setup/canon_eos_r6/ |
 | Live view stays smooth while recording | source-verified | Test app 0.2: 29.9 fps over 54 s in total, longest gap 66 ms. Test app 0.3: 29.9 fps over 20 s, longest gap 70 ms. Several short takes, not one long one |
 | Recording starts and stops from both phone and camera | source-verified | Camera confirmed each change in the test app log. Clip playback not reported |
+| Pulling the cable does not stop a recording if the connection skips Canon's remote control command | source-verified | Test app 0.5, mode D, owner's observation, 2026-12-25. With that command the recording stopped |
+| Connecting during a recording ends it | source-verified | Test apps 0.4 to 0.6, every try, about 0.7 s after connecting in the 0.5 and 0.6 logs. Also with the camera's picture setting unchanged. Connecting without asking for a picture was not tried |
+| An ended recording can leave the camera answering "busy" until the cable is unplugged | source-verified | Test app 0.6. A shorter busy spell also came with test app 0.7, which has no experimental picture setting, so that setting is not the only cause. Test app 0.8 waited for the save and it still came; the phone could still start and stop recording |
+| Recording continues when leaving the app if the connection stays open | source-verified | Test app 0.5, mode A, and test app 0.7 with the chosen connection method, owner's observations |
+| Closing the app from the recent apps list behaves like pulling the cable | source-verified | Test app 0.7, owner's observation, 2026-12-25 |
+| Reconnecting after a cable pull ends the recording and saves it to the card. The camera shows its computer screen and answers "busy" for a while, then works normally | source-verified | Test app 0.7, owner's observation, 2026-12-25 |
 | Idle connection holds with a stay-awake message every 10 s | source-verified | Test app 0.3: about 3.5 minutes without recording activity, with the camera's Auto Power Off value at 60. The earlier disconnect's cause was never captured |
-| Phone adds about 13 ms per picture | source-verified | Test app 0.3, averaged over under a second of pictures. Test app 0.2 took about 24 ms. Excludes camera and screen delay |
+| Phone adds about 13 to 24 ms per picture | source-verified | Test app 0.3: 13 ms over under a second of pictures. Test app 0.2: about 24 ms. Test app 0.6: 23.4 ms, with 95 s of pictures in that session. Excludes camera and screen delay |
 | Open EOS Control describes Android USB live view and movie start/stop, Apache-2.0 | source-verified | https://github.com/js051/open-eos-control README and repository data, 2026-12-25. Targets R6 Mark III; its USB path lacks physical validation |
 | 1333 Monitor offers a similar Android app over USB-C | source-verified | https://github.com/1333prod-droid/camera-monitor README, 2026-12-25. Targets R6 Mark II; claims untested |
 | libgphoto2 lists R6 live view support | unknown | Search summary only; page not opened |
@@ -71,6 +77,7 @@ Accepted by the owner:
 - Recording can start and stop from the camera or phone. The phone button is enabled and configured in settings.
 - A thin red border and a minutes, seconds and milliseconds timer at top center appear while recording.
 - Footage records to the camera's card.
+- After a lost connection during a recording, the app asks before reconnecting, because reconnecting will probably end the recording (owner decision, 2026-12-25).
 - Main tradeoff: one cable, in exchange for a lower-resolution preview.
 
 Not chosen: writing the camera connection from scratch (slowest and riskiest); contributing to Open EOS Control (interface depends on its maintainers); HDMI first (extra hardware).

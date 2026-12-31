@@ -35,7 +35,8 @@ New-CleanFolder "$out\dex"
 Invoke-Tool "$jdk\bin\javac.exe" (@('-source', '8', '-target', '8', '-Xlint:-options', '-bootclasspath', $jar, '-classpath', "$bt\core-lambda-stubs.jar", '-d', "$out\classes") + $src)
 $classes = (Get-ChildItem "$out\classes" -Recurse -Filter *.class).FullName
 Invoke-Tool "$jdk\bin\java.exe" (@('-cp', "$bt\lib\d8.jar", 'com.android.tools.r8.D8', '--release', '--min-api', '26', '--lib', $jar, '--output', "$out\dex") + $classes)
-Invoke-Tool "$bt\aapt2.exe" @('link', '-I', $jar, '--manifest', "$here\AndroidManifest.xml", '-o', "$out\unsigned.apk")
+Invoke-Tool "$bt\aapt2.exe" @('compile', '--dir', "$here\res", '-o', "$out\res.zip")
+Invoke-Tool "$bt\aapt2.exe" @('link', "$out\res.zip", '-I', $jar, '--manifest', "$here\AndroidManifest.xml", '-o', "$out\unsigned.apk")
 Invoke-Tool "$jdk\bin\jar.exe" @('uf0', "$out\unsigned.apk", '-C', "$out\dex", 'classes.dex')
 Invoke-Tool "$bt\zipalign.exe" @('-f', '4', "$out\unsigned.apk", "$out\aligned.apk")
 

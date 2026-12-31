@@ -1,15 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- No <uses-permission> entries on purpose: this app cannot use the internet or read files. -->
+<!-- No internet or file permissions on purpose. The two below only keep the camera connected in the background. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.canonmonitor.livetest"
-    android:versionCode="5"
-    android:versionName="0.4">
+    android:versionCode="12"
+    android:versionName="0.10">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
 
     <application
-        android:label="R6 Live View Test"
+        android:label="Canon Monitor"
+        android:icon="@mipmap/icon"
         android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <activity
@@ -23,5 +26,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".StayConnected"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
     </application>
 </manifest>

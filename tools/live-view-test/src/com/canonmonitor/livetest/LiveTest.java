@@ -12,17 +12,19 @@ final class LiveTest {
         void onLog(String line);
         void onFrame(byte[] jpeg, long receivedNanos);
         void onRecording(boolean recording);
+        /** The camera answered a start or stop from the phone with an error. */
+        void onRecordingRefused(boolean start);
     }
 
     // Standard PTP operations
     private static final int GET_DEVICE_INFO = 0x1001, OPEN_SESSION = 0x1002, CLOSE_SESSION = 0x1003;
     // Canon EOS operations
-    private static final int SET_PROPERTY = 0x9110, SET_REMOTE_MODE = 0x9114, SET_EVENT_MODE = 0x9115,
-            GET_EVENT = 0x9116, KEEP_DEVICE_ON = 0x911D, GET_VIEWFINDER = 0x9153;
-    private static final int[] NEEDED = {SET_PROPERTY, SET_REMOTE_MODE, SET_EVENT_MODE, GET_EVENT, GET_VIEWFINDER};
+    private static final int SET_PROPERTY = 0x9110, SET_EVENT_MODE = 0x9115,
+            GET_EVENT = 0x9116, UNLOCK_BUTTONS = 0x911C, KEEP_DEVICE_ON = 0x911D, GET_VIEWFINDER = 0x9153;
+    private static final int[] NEEDED = {SET_PROPERTY, SET_EVENT_MODE, GET_EVENT, GET_VIEWFINDER};
     // Canon EOS properties
     private static final int EVF_OUTPUT = 0xD1B0, EVF_MODE = 0xD1B1, RECORD = 0xD1B8, AUTO_POWER_OFF = 0xD114;
-    private static final int RECORD_TO_CARD = 4;
+    private static final int RECORD_TO_CARD = 4, TO_COMPUTER = 2;
     private static final int PROPERTY_CHANGED = 0xC189, ALLOWED_VALUES = 0xC18A, SHUTTING_DOWN_SOON = 0xC18D;
     private static final int VIEWFINDER_NOT_READY = 0xA102, OPERATION_NOT_SUPPORTED = 0x2005;
     private static final long MS = 1_000_000L;
@@ -78,6 +80,8 @@ final class LiveTest {
     /** After this long without a picture the run ends, so the app can reconnect from scratch. */
     long giveUpAfterMs = 30_000;
 
+    long endWaitMs = 10_000, saveWaitMs = 2_000;
+
     final Average usbTime = new Average();
     final Stats standby = new Stats(), recordingStats = new Stats();
     volatile String camera = "not read";
@@ -88,7 +92,8 @@ final class LiveTest {
     private volatile boolean stopping;
     private boolean recording, phoneAsked;
     private int recordReports;
-    private boolean noReportLogged;
+    private boolean joinedRecording;
+    private boolean noReportLogged, stateKnown;
     private long listeningSince;
     private boolean keepOnRefused, keepOnNow, keepOnLogged;
 
@@ -116,22 +121,53 @@ final class LiveTest {
 
         try {
             // Tried even if the camera did not list the commands: the point is to see its real answer.
-            listener.onLog("Step 3: switching on remote control");
-            require("SetRemoteMode", ptp.call(SET_REMOTE_MODE, 1));
+            // SetRemoteMode is left out on purpose: with it, the R6 ends a recording when the cable is pulled.
+            listener.onLog("Step 3: asking the camera for its reports");
             listeningSince = System.nanoTime();
             require("SetEventMode", ptp.call(SET_EVENT_MODE, 1));
             readEvents();
 
             listener.onLog("Step 4: asking for live view");
+            joinedRecording = recording;
+            if (recording) waitForRecordingToEnd();
+            if (stopping) return;
             int mode = setProperty(EVF_MODE, 1, 2);
             if (mode != Ptp.OK) listener.onLog("Live view mode answered " + Ptp.hex(mode) + ", carrying on");
-            int output = setProperty(EVF_OUTPUT, 2);
-            if (output != Ptp.OK) throw new IOException("Live view output answered " + Ptp.hex(output));
+            sendPictureToComputer();
 
             stream();
         } finally {
             shutDown();
         }
+    }
+
+    /**
+     * Connecting makes the R6 end a running recording and save it. Asking for the picture meanwhile may be what leaves
+     * it answering "busy", so nothing but reports is requested until it is done.
+     */
+    private void waitForRecordingToEnd() throws IOException {
+        listener.onLog("CHECK 4: already recording. Not asking for the picture until the camera has stopped");
+        long began = System.nanoTime();
+        while (recording && !stopping && System.nanoTime() - began < endWaitMs * MS) {
+            sleep(100);
+            readEvents();
+        }
+        long waited = (System.nanoTime() - began) / MS;
+        if (recording) {
+            listener.onLog("CHECK 4 RESULT: STILL RECORDING after " + waited + " ms without asking for the picture");
+            return;
+        }
+        listener.onLog("CHECK 4 RESULT: recording ended after " + waited + " ms, giving the camera time to save");
+        long ended = System.nanoTime();
+        while (!stopping && System.nanoTime() - ended < saveWaitMs * MS) {
+            sleep(100);
+            readEvents();
+        }
+    }
+
+    private void sendPictureToComputer() throws IOException {
+        int code = setProperty(EVF_OUTPUT, TO_COMPUTER);
+        if (code != Ptp.OK) throw new IOException("Live view output answered " + Ptp.hex(code));
     }
 
     private void describe(Ptp.DeviceInfo info) {
@@ -163,6 +199,10 @@ final class LiveTest {
                 listener.onFrame(jpeg, now);
                 usbTime.add(now - asked);
                 if (first) listener.onLog("LIVE VIEW WORKS: first picture received");
+                if (first && joinedRecording) {
+                    // Ending a recording by connecting leaves the camera's own buttons answering "busy".
+                    listener.onLog("CHECK 5: unlocking the camera's buttons answered " + Ptp.hex(call(UNLOCK_BUTTONS).code));
+                }
                 if (paused) listener.onLog("Picture is back after " + (now - lastPicture) / MS + " ms");
                 first = false;
                 paused = false;
@@ -188,7 +228,7 @@ final class LiveTest {
                     if (!paused) listener.onLog("Picture paused (" + Ptp.hex(reply.code) + "), waking live view");
                     if (!paused || now - lastWake > WAKE_EVERY) {
                         keepOnNow = true;
-                        setProperty(EVF_OUTPUT, 2, 1);
+                        setProperty(EVF_OUTPUT, TO_COMPUTER, 1);
                         lastWake = System.nanoTime();
                     }
                     paused = true;
@@ -207,6 +247,7 @@ final class LiveTest {
             if (recordReports == 0 && !noReportLogged && now - listeningSince > NO_REPORT_AFTER) {
                 listener.onLog("CHECK 1: no recording report " + NO_REPORT_AFTER / MS / 1000 + " s after connecting");
                 noReportLogged = true;
+                listener.onRecording(false);     // nothing shows that an earlier recording is still running
             }
             if (keepOnNow || now - lastKeepOn > KEEP_ON_EVERY) {
                 keepOn();
@@ -229,6 +270,7 @@ final class LiveTest {
         int code = setProperty(RECORD, start ? RECORD_TO_CARD : 0);
         listener.onLog((start ? "Start" : "Stop") + " recording answered " + Ptp.hex(code)
                 + (code == Ptp.OK ? " (OK)" : " (refused)"));
+        if (code != Ptp.OK) listener.onRecordingRefused(start);
         // The red border waits for the camera's own report, so it never shows a recording that isn't running.
         if (code == Ptp.OK) phoneAsked = true;
     }
@@ -237,7 +279,7 @@ final class LiveTest {
         Ptp.Reply reply = call(GET_EVENT);
         byte[] b = reply.data;
         if (b == null) return;
-        int at = 0;
+        int at = 0, lastRecordValue = -1;
         while (at + 8 <= b.length) {
             int length = Ptp.u32(b, at), type = Ptp.u32(b, at + 4);
             if (length < 8 || length > b.length - at || type == 0) break;
@@ -248,12 +290,20 @@ final class LiveTest {
             if (length >= 16 && type == PROPERTY_CHANGED && Ptp.u32(b, at + 8) == AUTO_POWER_OFF) {
                 listener.onLog("Camera's Auto Power Off value: " + Ptp.u32(b, at + 12));
             }
+            if (length >= 16 && type == PROPERTY_CHANGED && Ptp.u32(b, at + 8) == EVF_OUTPUT) {
+                listener.onLog("Camera's live view output: " + Ptp.u32(b, at + 12));
+            }
             if (length >= 16 && Ptp.u32(b, at + 8) == RECORD) {
-                if (type == PROPERTY_CHANGED) recordingReported(Ptp.u32(b, at + 12));
+                if (type == PROPERTY_CHANGED) {
+                    lastRecordValue = Ptp.u32(b, at + 12);
+                    logRecordReport(lastRecordValue);
+                }
                 else if (type == ALLOWED_VALUES && length >= 20) logAllowedRecordValues(b, at, length);
             }
             at += length;
         }
+        // The R6 can send several values at once, for example 4 and then 3. Only the last one is the present state.
+        if (lastRecordValue != -1) recordingReported(lastRecordValue == RECORD_TO_CARD);
     }
 
     private void logAllowedRecordValues(byte[] b, int at, int length) {
@@ -263,7 +313,7 @@ final class LiveTest {
         listener.onLog("Recording values the camera allows: " + values);
     }
 
-    private void recordingReported(int value) {
+    private void logRecordReport(int value) {
         boolean now = value == RECORD_TO_CARD;
         // Every report is logged, even one that changes nothing: whether the R6 sends one on connecting is the question.
         long after = (System.nanoTime() - listeningSince) / MS;
@@ -273,7 +323,15 @@ final class LiveTest {
         } else {
             listener.onLog("Recording report: value " + value);
         }
-        if (now == recording) return;
+    }
+
+    private void recordingReported(boolean now) {
+        boolean first = !stateKnown;
+        stateKnown = true;
+        if (now == recording) {
+            if (first) listener.onRecording(now);
+            return;
+        }
         (recording ? recordingStats : standby).pause();
         recording = now;
         listener.onLog("Camera reports recording " + (now ? "STARTED" : "STOPPED")
@@ -308,10 +366,12 @@ final class LiveTest {
         listener.onLog("CHECK 2: connection ending, last recording report: "
                 + (recordReports == 0 ? "none" : recording ? "RECORDING" : "NOT RECORDING")
                 + (recording ? ". Look at the camera: is it still recording?" : ""));
+        if (recording) listener.onLog("Leaving the camera's settings alone because it is recording");
         try {
-            setProperty(EVF_OUTPUT, 0);
-            ptp.call(SET_EVENT_MODE, 0);
-            ptp.call(SET_REMOTE_MODE, 0);
+            if (!recording) {
+                setProperty(EVF_OUTPUT, 0);
+                ptp.call(SET_EVENT_MODE, 0);
+            }
             ptp.call(CLOSE_SESSION);
             listener.onLog("Disconnected cleanly");
         } catch (IOException e) {
