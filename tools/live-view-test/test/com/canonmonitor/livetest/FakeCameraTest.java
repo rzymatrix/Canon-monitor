@@ -179,7 +179,9 @@ public final class FakeCameraTest {
         check(good.test.recordingStats.summary().contains("fps"), "recording speed measured");
         check(good.camera.calls.get(good.camera.calls.size() - 1) == 0x1003, "session closed at the end");
         check(good.camera.outputs.equals(Arrays.asList(2, 0)), "the picture goes back to the camera before closing");
-        check(!good.camera.calls.contains(0x9114), "remote control mode is never used");
+        check(good.camera.calls.indexOf(0x9114) < good.camera.calls.indexOf(0x9153)
+                && Collections.frequency(good.camera.calls, 0x9114) == 3,
+                "remote control is on before the picture, and switched off and on again when leaving");
         check(!good.log.toString().contains("SECRET") && !good.test.camera.contains("SECRET"), "serial number never appears");
 
         FakeCamera refusing = new FakeCamera();
@@ -238,6 +240,22 @@ public final class FakeCameraTest {
         check(untold.logged("no recording report 3 s after connecting"), "a camera that says nothing is noted");
         check(untold.recording.equals(Arrays.asList(false)), "silence clears an old recording time");
 
+        for (boolean stillRecording : new boolean[] {false, true}) {
+            FakeCamera plain = new FakeCamera();
+            Run survives = new Run(plain) {
+                @Override public void onFrame(byte[] jpeg, long received) {
+                    if (++frames == 1 && stillRecording) test.requestRecording(true);
+                    if (frames == 60) test.stop();
+                    try { Thread.sleep(10); } catch (InterruptedException ignored) { }
+                }
+            };
+            survives.test.remoteControl = false;
+            survives.go();
+            check(survives.failure == null && !plain.calls.contains(0x9114), "remote control is never used when switched off");
+            check(plain.outputs.equals(stillRecording ? Arrays.asList(2) : Arrays.asList(2, 0)),
+                    "without it, the camera's settings are left alone only during a recording: " + stillRecording);
+        }
+
         FakeCamera both = new FakeCamera();
         both.reportAtOnce = true;
         both.recordEvents.addAll(Arrays.asList(4, 3, 3));
@@ -253,6 +271,7 @@ public final class FakeCameraTest {
             @Override public void onFrame(byte[] jpeg, long received) { if (++frames == 5) test.stop(); }
         };
         joins.test.endWaitMs = 300;
+        joins.test.remoteControl = false;
         joins.go();
         check(joins.failure == null && joins.logged("STILL RECORDING") && busy.outputs.equals(Arrays.asList(2)),
                 "a recording that runs on is noted, then the picture is asked for the normal way");

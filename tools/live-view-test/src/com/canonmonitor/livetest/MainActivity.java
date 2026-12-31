@@ -85,7 +85,7 @@ public final class MainActivity extends Activity {
 
     private static final int AMBER = 0xFFFFC04D, RED = 0xFFFF3B30, SOFT_WHITE = 0xB3FFFFFF;
     private static final int PANEL = 0xF2161618, ROW = 0x14FFFFFF;
-    private static final String SHOW_DEBUG = "show_debug_text";
+    private static final String SHOW_DEBUG = "show_debug_text", SURVIVE_PULL = "keep_recording_if_unplugged";
     private static final long PICTURE_LATE_NANOS = 2_000_000_000L;
     private static final String PICTURE_LATE = "Picture paused, waiting for the camera";
     private volatile long lastPictureAt;     // 0 until the first picture of a connection
@@ -98,7 +98,7 @@ public final class MainActivity extends Activity {
     private static final String CONNECT_WARNING = 
             "If the camera is recording, stop it on the camera first. Connecting ends the recording and can lock the camera's buttons.";
     private static final String LOST_WHILE_RECORDING =
-            "Stop it on the camera before you reconnect. Reconnecting ends the recording and can lock the camera's buttons.";
+            "If it is still recording, stop it on the camera before you reconnect. Reconnecting ends the recording and can lock the camera's buttons.";
     private static final long KEEP_TRYING_MS = 120_000;
     private boolean wanted;
     private volatile boolean visible;
@@ -351,6 +351,13 @@ public final class MainActivity extends Activity {
         camera.addView(disconnect, new LinearLayout.LayoutParams(dp(150), dp(48)));
         rows.addView(camera, rowPlace());
 
+        rows.addView(toggle("Keep recording if the cable is pulled out", SURVIVE_PULL, null), rowPlace());
+        TextView surviveNote = text(13, SOFT_WHITE);
+        surviveNote.setText("When this is on, the camera's own buttons say \"busy\" while connected. Record from the phone instead. "
+                + "Used from the next time you connect.");
+        surviveNote.setPadding(dp(16), 0, dp(16), dp(12));
+        rows.addView(surviveNote);
+
         LinearLayout developer = row();
         TextView arrow = text("Show", 14);
         arrow.setTextColor(SOFT_WHITE);
@@ -370,19 +377,8 @@ public final class MainActivity extends Activity {
             if (open) settingsPanel.post(() -> settingsPanel.smoothScrollTo(0, developer.getTop()));
         });
 
-        Switch debug = new Switch(this);
-        debug.setText("Show debug text");
-        debug.setTextColor(Color.WHITE);
-        debug.setTextSize(16);
-        debug.setMinHeight(dp(56));
-        debug.setPadding(dp(16), 0, dp(16), 0);
-        debug.setBackground(rounded(ROW, 12));
-        debug.setChecked(settings.getBoolean(SHOW_DEBUG, false));
-        debug.setOnCheckedChangeListener((v, on) -> {
-            settings.edit().putBoolean(SHOW_DEBUG, on).apply();
-            debugText.setVisibility(on ? View.VISIBLE : View.GONE);
-        });
-        tools.addView(debug, rowPlace());
+        tools.addView(toggle("Show debug text", SHOW_DEBUG,
+                () -> debugText.setVisibility(settings.getBoolean(SHOW_DEBUG, false) ? View.VISIBLE : View.GONE)), rowPlace());
 
         LinearLayout report = row();
         report.addView(text("Connection report", 16), new LinearLayout.LayoutParams(0, WRAP, 1));
@@ -511,7 +507,8 @@ public final class MainActivity extends Activity {
         wanted = false;
         main.removeCallbacks(reconnect);
         tapWord = button;
-        if (button.equals("Reconnect")) showCard("Connection lost", "The camera may still be recording.", why, button);
+        if (button.equals("Reconnect")) showCard("Connection lost", lastTest != null && lastTest.remoteControl
+                ? "The camera has probably stopped and saved the recording. Check it." : "The camera may still be recording.", why, button);
         else showCard("Canon Monitor", "Plug in the camera and switch it on in movie mode.", why, button);
     }
 
@@ -587,6 +584,7 @@ public final class MainActivity extends Activity {
                 main.post(() -> showHint(start ? "The camera did not start recording" : "The camera did not stop recording", 4000));
             }
         });
+        run.remoteControl = !settings.getBoolean(SURVIVE_PULL, false);
         lastPictureAt = 0;
         backgroundProblem = null;
         startService(new Intent(this, StayConnected.class));
@@ -752,7 +750,7 @@ public final class MainActivity extends Activity {
     }
 
     private void copyReport() {
-        String report = "Canon Monitor 0.10\nPhone: " + Build.MANUFACTURER + " " + Build.MODEL
+        String report = "Canon Monitor 0.11\nPhone: " + Build.MANUFACTURER + " " + Build.MODEL
                 + ", Android " + Build.VERSION.RELEASE
                 + String.format(Locale.US, "\nScreen: %.0f Hz now, %.0f Hz fastest. Processor boost: %s. USB reads: %s",
                         getWindowManager().getDefaultDisplay().getRefreshRate(), fastestRefresh, boosted ? "on" : "off", readSize)
@@ -790,6 +788,23 @@ public final class MainActivity extends Activity {
         row.setPadding(dp(16), dp(4), dp(8), dp(4));
         row.setBackground(rounded(ROW, 12));
         return row;
+    }
+
+    /** An on/off setting that is remembered. Starts off. */
+    private Switch toggle(String label, String key, Runnable changed) {
+        Switch view = new Switch(this);
+        view.setText(label);
+        view.setTextColor(Color.WHITE);
+        view.setTextSize(16);
+        view.setMinHeight(dp(56));
+        view.setPadding(dp(16), 0, dp(16), 0);
+        view.setBackground(rounded(ROW, 12));
+        view.setChecked(settings.getBoolean(key, false));
+        view.setOnCheckedChangeListener((v, on) -> {
+            settings.edit().putBoolean(key, on).apply();
+            if (changed != null) changed.run();
+        });
+        return view;
     }
 
     private LinearLayout.LayoutParams rowPlace() {

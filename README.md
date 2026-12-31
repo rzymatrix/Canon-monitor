@@ -23,13 +23,24 @@ You need Android 8 or newer, a phone that supports USB host mode, and a USB-C ca
 
 **Developer settings**, inside settings, can show the debug text and copy a connection report.
 
-## Known problem
+## The camera's buttons and the cable
+
+The R6 allows one of these at a time, so there is a setting for it:
+
+| Keep recording if the cable is pulled out | The camera's own buttons | Pulling the cable during a recording |
+|---|---|---|
+| Off (normal) | Work while connected | Ends the recording and saves it |
+| On | Answer "busy" while connected; record from the phone | The camera keeps recording |
 
 Connecting while the camera is recording ends the recording, and can leave the camera's own buttons answering "busy". Stop the recording on the camera before you connect. If the buttons are locked, unplug the cable and connect again.
 
 ## Privacy
 
 The app has no internet permission. It shows the picture and does not save it.
+
+## Download
+
+Get the APK from [Releases](https://github.com/rzymatrix/Canon-monitor/releases), open it on your phone and allow the installation when Android asks. These are early test versions, signed with a test key.
 
 ## Building it
 

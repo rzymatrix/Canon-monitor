@@ -19,9 +19,9 @@ final class LiveTest {
     // Standard PTP operations
     private static final int GET_DEVICE_INFO = 0x1001, OPEN_SESSION = 0x1002, CLOSE_SESSION = 0x1003;
     // Canon EOS operations
-    private static final int SET_PROPERTY = 0x9110, SET_EVENT_MODE = 0x9115,
+    private static final int SET_PROPERTY = 0x9110, SET_REMOTE_MODE = 0x9114, SET_EVENT_MODE = 0x9115,
             GET_EVENT = 0x9116, UNLOCK_BUTTONS = 0x911C, KEEP_DEVICE_ON = 0x911D, GET_VIEWFINDER = 0x9153;
-    private static final int[] NEEDED = {SET_PROPERTY, SET_EVENT_MODE, GET_EVENT, GET_VIEWFINDER};
+    private static final int[] NEEDED = {SET_PROPERTY, SET_REMOTE_MODE, SET_EVENT_MODE, GET_EVENT, GET_VIEWFINDER};
     // Canon EOS properties
     private static final int EVF_OUTPUT = 0xD1B0, EVF_MODE = 0xD1B1, RECORD = 0xD1B8, AUTO_POWER_OFF = 0xD114;
     private static final int RECORD_TO_CARD = 4, TO_COMPUTER = 2;
@@ -80,6 +80,12 @@ final class LiveTest {
     /** After this long without a picture the run ends, so the app can reconnect from scratch. */
     long giveUpAfterMs = 30_000;
 
+    /**
+     * On, the camera's own buttons work while connected, but the R6 ends a recording when the cable is pulled.
+     * Off, the recording survives that, but the buttons answer "busy".
+     */
+    boolean remoteControl = true;
+
     long endWaitMs = 10_000, saveWaitMs = 2_000;
 
     final Average usbTime = new Average();
@@ -121,8 +127,9 @@ final class LiveTest {
 
         try {
             // Tried even if the camera did not list the commands: the point is to see its real answer.
-            // SetRemoteMode is left out on purpose: with it, the R6 ends a recording when the cable is pulled.
-            listener.onLog("Step 3: asking the camera for its reports");
+            listener.onLog("Step 3: remote control " + (remoteControl ? "on, the camera's buttons should work"
+                    : "skipped, a recording should survive a pulled cable"));
+            if (remoteControl) require("SetRemoteMode", ptp.call(SET_REMOTE_MODE, 1));
             listeningSince = System.nanoTime();
             require("SetEventMode", ptp.call(SET_EVENT_MODE, 1));
             readEvents();
@@ -366,10 +373,16 @@ final class LiveTest {
         listener.onLog("CHECK 2: connection ending, last recording report: "
                 + (recordReports == 0 ? "none" : recording ? "RECORDING" : "NOT RECORDING")
                 + (recording ? ". Look at the camera: is it still recording?" : ""));
-        if (recording) listener.onLog("Leaving the camera's settings alone because it is recording");
+        boolean leaveAlone = recording && !remoteControl;
+        if (leaveAlone) listener.onLog("Leaving the camera's settings alone because it is recording");
         try {
-            if (!recording) {
+            if (!leaveAlone) {
                 setProperty(EVF_OUTPUT, 0);
+                if (remoteControl) {
+                    // Off alone leaves the R6 on its computer screen with its controls locked while the cable is in.
+                    int off = ptp.call(SET_REMOTE_MODE, 0).code, on = ptp.call(SET_REMOTE_MODE, 1).code;
+                    listener.onLog("Giving the camera's screen back: off " + Ptp.hex(off) + ", on " + Ptp.hex(on));
+                }
                 ptp.call(SET_EVENT_MODE, 0);
             }
             ptp.call(CLOSE_SESSION);
